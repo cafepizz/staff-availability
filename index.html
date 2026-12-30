@@ -364,6 +364,7 @@
 <div class="lock-toast" id="lockToast" role="status" aria-live="polite" hidden></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 (function () {
@@ -917,10 +918,22 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
-  // New codes are 4 random digits, the same style as the clock-in app and the
-  // codes the step 1 onboarding form creates. Older 6-character codes keep working.
+  // LOCKED VERSION: a code is the only thing that opens a person's record, so it
+  // is 10 random letters and numbers (no I, L, O, 0 or 1). Staff don't type it:
+  // they open their own personal link, which has the code in it.
+  var MIN_CODE = 10;
   function genCode() {
-    return String(1000 + Math.floor(Math.random() * 9000));
+    var abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", out = "", b = new Uint8Array(1);
+    while (out.length < MIN_CODE) {
+      crypto.getRandomValues(b);
+      if (b[0] < 248) out += abc.charAt(b[0] % 31);
+    }
+    return out;
+  }
+  function staffLink(code) { return location.href.split(/[?#]/)[0] + "#code=" + encodeURIComponent(code); }
+  function codeFromUrl() {
+    var m = /^#code=([A-Za-z0-9]{4,16})$/.exec(location.hash || "");
+    return m ? m[1].toUpperCase() : "";
   }
   function uid() { return "e" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 
@@ -999,10 +1012,10 @@
     return (
       '<div class="card">' +
         '<h2>Sign in</h2>' +
-        '<p class="muted">Enter the personal access code your manager gave you. Don\'t have one yet? Ask your manager.</p>' +
+        '<p class="muted">Open the personal link your manager sent you, or type the access code from it. Don\'t have one yet? Ask your manager.</p>' +
         (state.formError ? '<div class="banner error" style="margin-top:10px;">' + escapeHtml(state.formError) + '</div>' : '') +
         '<form id="formCode" style="margin-top:14px;">' +
-          '<div class="field"><label for="codeInput">Access code</label><input type="text" id="codeInput" placeholder="ABC234" required maxlength="16" style="font-family:var(--mono);letter-spacing:0.15em;text-transform:uppercase;"></div>' +
+          '<div class="field"><label for="codeInput">Access code</label><input type="text" id="codeInput" placeholder="ABCDE23456" required maxlength="16" style="font-family:var(--mono);letter-spacing:0.15em;text-transform:uppercase;"></div>' +
           '<div class="row">' +
             '<button type="submit" class="btn btn-primary">Open my calendar</button>' +
           '</div>' +
@@ -1034,7 +1047,7 @@
     return (
       '<div class="card">' +
         '<div class="toprow">' +
-          '<div><h2>Hi, ' + escapeHtml(state.staffName || "") + '</h2><p class="muted">Your code is <strong style="font-family:var(--mono);letter-spacing:0.08em;">' + escapeHtml(state.staffCode) + '</strong> — keep it somewhere safe.</p></div>' +
+          '<div><h2>Hi, ' + escapeHtml(state.staffName || "") + '</h2><p class="muted">Your code is <strong style="font-family:var(--mono);letter-spacing:0.08em;">' + escapeHtml(state.staffCode) + '</strong>. Keep it and your personal link to yourself.</p></div>' +
           '<button class="link-btn" id="btnSwitchStaff">Not you? Switch account</button>' +
         '</div>' +
       '</div>' +
@@ -1289,6 +1302,7 @@
   // ---------- OWNER TAB ----------
   function renderOwnerTab() {
     if (!state.dbReady) return cardLoading();
+    if (state.ownerScreen === "google") return renderGoogleGate();
     if (state.ownerScreen === "setup-pin") return renderSetupPin();
     if (state.ownerScreen === "pin") return renderPinGate();
     if (state.ownerScreen === "forgot") return renderForgotPin();
@@ -1298,11 +1312,22 @@
     return cardLoading();
   }
 
+  function renderGoogleGate() {
+    return (
+      '<div class="card">' +
+        '<h2>Admin access</h2>' +
+        '<p class="muted">Sign in with the business Google account. After that, the admin PIN opens the dashboard.</p>' +
+        (state.formError ? '<div class="banner error" style="margin-top:10px;">' + escapeHtml(state.formError) + '</div>' : '') +
+        '<div class="row" style="margin-top:14px;"><button type="button" class="btn btn-primary" id="btnGoogle"' + (state.googleBusy ? " disabled" : "") + '>' + (state.googleBusy ? "Signing in…" : "Sign in with Google") + '</button></div>' +
+      '</div>'
+    );
+  }
+
   function renderSetupPin() {
     return (
       '<div class="card">' +
         '<h2>Set up admin access</h2>' +
-        '<p class="muted">Choose a PIN you\'ll use to open the admin dashboard on this or any device. Anyone with this PIN can see everyone\'s availability, so keep it to yourself and your managers.</p>' +
+        '<p class="muted">Choose a PIN you\'ll use to open the admin dashboard. Each device also has to be signed in with the business Google account.</p>' +
         (state.formError ? '<div class="banner error" style="margin-top:10px;">' + escapeHtml(state.formError) + '</div>' : '') +
         '<form id="formSetupPin" style="margin-top:14px;">' +
           '<div class="row">' +
@@ -1342,6 +1367,7 @@
             '<button type="button" class="btn btn-ghost" id="btnForgotPin">Forgot PIN?</button>' +
           '</div>' +
         '</form>' +
+        '<p style="margin-top:14px;"><button type="button" class="link-btn" id="btnGoogleOut">Sign out of Google on this device</button></p>' +
       '</div>'
     );
   }
@@ -1428,7 +1454,7 @@
     var right;
     if (state.changeCode === s.code) {
       right = '<label class="sr-only" for="newCodeInput">New code for ' + escapeHtml(s.name) + '</label>' +
-        '<input type="text" id="newCodeInput" class="merge-select" maxlength="16" placeholder="New code" style="font-family:var(--mono);letter-spacing:0.08em;text-transform:uppercase;width:120px;">' +
+        '<input type="text" id="newCodeInput" class="merge-select" maxlength="16" placeholder="Blank = random" style="font-family:var(--mono);letter-spacing:0.08em;text-transform:uppercase;width:170px;">' +
         '<button class="btn btn-primary btn-sm" data-code-save="' + escapeHtml(s.code) + '">Save code</button>' +
         '<button class="btn btn-ghost btn-sm" data-merge-cancel="1">Cancel</button>';
     } else if (state.confirmRemove === s.code) {
@@ -1447,6 +1473,7 @@
         '<button class="btn btn-ghost btn-sm" data-merge-cancel="1">Cancel</button>';
     } else {
       right = '<span class="muted">' + count + ' ' + (count === 1 ? "entry" : "entries") + '</span>' +
+        '<button class="btn btn-primary btn-sm" data-copy-link="' + escapeHtml(s.code) + '">' + (state.copiedLink === s.code ? "Copied" : "Copy link") + '</button>' +
         '<button class="btn btn-ghost btn-sm" data-code-change="' + escapeHtml(s.code) + '">Change code</button>' +
         (staff.length > 1 ? '<button class="btn btn-ghost btn-sm" data-merge-from="' + escapeHtml(s.code) + '">Merge…</button>' : '') +
         '<button class="btn btn-ghost btn-sm" data-remove="' + escapeHtml(s.code) + '">Remove</button>';
@@ -1547,14 +1574,14 @@
 
       '<div class="card">' +
         '<h2>Staff</h2>' +
-        '<p class="muted">Add each person here and give them their code. Staff can only sign in with a code you\'ve created.</p>' +
+        '<p class="muted">Add each person here, then press Copy link and send them their own personal link. Anyone with that link can open that person\'s calendar, so send it to them privately.</p>' +
         (state.adminMsg ? '<div class="banner' + (state.adminMsgError ? ' error' : '') + '" style="margin-top:10px;">' + escapeHtml(state.adminMsg) + '</div>' : '') +
         '<form id="formAddStaff" style="margin-top:14px;">' +
           '<div class="row">' +
             '<div class="field"><label for="addName">Name</label><input type="text" id="addName" placeholder="e.g. Priya Nair" required maxlength="60"></div>' +
             '<div class="field"><label for="addCode">Code (optional)</label><input type="text" id="addCode" placeholder="Blank = random" maxlength="16" style="font-family:var(--mono);letter-spacing:0.08em;text-transform:uppercase;"></div>' +
           '</div>' +
-          '<span class="muted" style="font-size:0.78rem;">Codes are 4–16 letters or numbers and must be unique. Leave blank for a random 4-digit code. New starters who fill in your onboarding form (step 1) are added here by themselves.</span>' +
+          '<span class="muted" style="font-size:0.78rem;">Leave the code blank and the app makes a long random one, which is safest. If you type one, it needs 10–16 letters and numbers. New starters who fill in your onboarding form (step 1) are added here by themselves.</span>' +
           '<div class="row"><button type="submit" class="btn btn-primary">Add staff member</button></div>' +
         '</form>' +
         renderDuplicateBanner(staff) +
@@ -1601,9 +1628,7 @@
     var el;
 
     if ((el = document.getElementById("btnSwitchStaff"))) el.onclick = function () {
-      safeDel("roster_staff_code"); safeDel("roster_staff_name");
-      unsubStaffEditor(); unsubMyRoster(); state.myRosters = null;
-      state.staffCode = null; state.staffName = null; state.staffScreen = "enter-code"; state.formError = "";
+      forgetStaff(); state.formError = "";
       render();
     };
 
@@ -1650,6 +1675,8 @@
     if ((el = document.getElementById("formSetupPin"))) el.onsubmit = onSubmitSetupPin;
     if ((el = document.getElementById("formBusinessName"))) el.onsubmit = onSubmitBusinessName;
     if ((el = document.getElementById("formPin"))) el.onsubmit = onSubmitPin;
+    if ((el = document.getElementById("btnGoogle"))) el.onclick = signInOwner;
+    if ((el = document.getElementById("btnGoogleOut"))) el.onclick = function () { state.formError = ""; state.auth.signOut(); };
     if ((el = document.getElementById("btnForgotPin"))) el.onclick = function () { state.ownerScreen = "forgot"; state.formError = ""; render(); };
     if ((el = document.getElementById("btnRetryOwner"))) el.onclick = function () { state.ownerScreen = "loading"; state.dbError = ""; render(); ensureOwnerFlow(); };
     if ((el = document.getElementById("btnBackToPin"))) el.onclick = function () { state.ownerScreen = "pin"; state.formError = ""; render(); };
@@ -1695,6 +1722,14 @@
     });
     document.querySelectorAll("[data-remove-confirm]").forEach(function (b) {
       b.onclick = function () { removeStaff(b.getAttribute("data-remove-confirm")); };
+    });
+    document.querySelectorAll("[data-copy-link]").forEach(function (b) {
+      b.onclick = function () {
+        var c = b.getAttribute("data-copy-link"), text = staffLink(c);
+        var done = function () { state.copiedLink = c; render(); setTimeout(function () { if (state.copiedLink === c) { state.copiedLink = null; if (!typingInForm()) render(); } }, 2500); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+        else { fallbackCopy(text); done(); }
+      };
     });
     document.querySelectorAll("[data-code-change]").forEach(function (b) {
       b.onclick = function () {
@@ -1975,7 +2010,12 @@
   // Switching between the staff link and the admin link without reloading.
   window.addEventListener("hashchange", function () {
     var next = isAdminUrl() ? "owner" : "staff";
-    if (next === state.tab) return;
+    if (next === state.tab) {
+      // Someone opened a personal link while the staff page was already open.
+      var c = next === "staff" ? codeFromUrl() : "";
+      if (c && c !== state.staffCode && state.dbReady) signInStaff(c);
+      return;
+    }
     if (state.tab === "owner") lockAdmin("");
     state.tab = next;
     state.formError = "";
@@ -2050,6 +2090,8 @@
   // ---------- staff logic ----------
   function ensureStaffFlow() {
     if (!state.dbReady) return;
+    var linked = codeFromUrl();
+    if (linked && linked !== state.staffCode) { signInStaff(linked); return; }
     if (state.staffCode && state.staffName) {
       state.staffScreen = "editor";
       subscribeStaffEditor();
@@ -2058,9 +2100,7 @@
       // If the admin has since removed this code, sign the device out.
       state.db.collection("staff").doc(state.staffCode).get().then(function (snap) {
         if (!snap.exists) {
-          safeDel("roster_staff_code"); safeDel("roster_staff_name");
-          unsubStaffEditor(); unsubMyRoster(); state.myRosters = null;
-          state.staffCode = null; state.staffName = null; state.staffScreen = "enter-code";
+          forgetStaff();
           state.formError = "Your code is no longer active. Ask your manager for your current code.";
           if (state.tab === "staff") render();
         }
@@ -2075,9 +2115,25 @@
     ev.preventDefault();
     var code = document.getElementById("codeInput").value.trim().toUpperCase();
     if (!code) return;
+    signInStaff(code);
+  }
+  function forgetStaff() {
+    safeDel("roster_staff_code"); safeDel("roster_staff_name");
+    unsubStaffEditor(); unsubMyRoster(); state.myRosters = null;
+    state.staffCode = null; state.staffName = null; state.staffScreen = "enter-code";
+    if (codeFromUrl()) { try { history.replaceState(null, "", location.href.split("#")[0]); } catch (e) {} }
+  }
+  // Clears the last person before opening someone else's link on the same phone.
+  function clearStaffScreen() {
+    unsubStaffEditor(); unsubMyRoster(); state.myRosters = null;
+    state.staffCode = null; state.staffName = null; state.staffScreen = "loading"; render();
+  }
+  function signInStaff(code) {
     state.formError = "";
+    if (state.staffCode && state.staffCode !== code) clearStaffScreen();
+    if (!/^[A-Z0-9]{10,16}$/.test(code)) { state.staffScreen = "enter-code"; state.formError = "That code wasn't found. Open the personal link your manager sent you, or check the code."; render(); return; }
     state.db.collection("staff").doc(code).get().then(function (snap) {
-      if (!snap.exists) { state.formError = "That code wasn't found. Check with your manager and try again."; render(); return; }
+      if (!snap.exists) { forgetStaff(); state.formError = "That code wasn't found. Check with your manager and try again."; render(); return; }
       var data = snap.data();
       safeSet("roster_staff_code", code);
       safeSet("roster_staff_name", data.name || "");
@@ -2088,6 +2144,7 @@
       subscribeMyRoster();
       render();
     }).catch(function () {
+      state.staffScreen = "enter-code";
       state.formError = "Couldn't check that code right now. Please try again.";
       render();
     });
@@ -2213,8 +2270,35 @@
 
   // ---------- owner logic ----------
   var staffCollUnsub = null, availCollUnsub = null;
+  function signInOwner() {
+    var provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    state.formError = "";
+    // Called straight from the click, so the browser allows the pop-up.
+    var p = state.auth.signInWithPopup(provider);
+    state.googleBusy = true; render();
+    p.then(function () { state.googleBusy = false; ensureOwnerFlow(); }).catch(function (e) {
+      state.googleBusy = false;
+      var c = (e && e.code) || "";
+      state.formError = c === "auth/popup-blocked" ? "Your browser blocked the Google sign-in window. Allow pop-ups for this page, then try again."
+        : c === "auth/popup-closed-by-user" || c === "auth/cancelled-popup-request" ? "The Google sign-in window was closed before it finished. Please try again."
+        : "Google sign-in didn't work (" + (c || "unknown error") + "). Please try again.";
+      render();
+    });
+  }
+  // Runs whenever this device signs in to or out of Google.
+  function onAuthChange(user) {
+    state.authReady = true;
+    if (state.tab !== "owner") return;
+    if (!user) {
+      if (state.ownerUnlocked) lockAdmin("");
+      state.ownerScreen = "google"; render();
+    } else if (!state.ownerUnlocked && !state.googleBusy) ensureOwnerFlow();
+  }
+
   function ensureOwnerFlow() {
-    if (!state.dbReady) return;
+    if (!state.dbReady || !state.authReady) return;
+    if (!state.auth.currentUser) { state.ownerScreen = "google"; render(); return; }
     state.db.doc("config/admin").get().then(function (snap) {
       if (!snap.exists) {
         state.ownerScreen = "setup-pin";
@@ -2226,6 +2310,11 @@
       }
       render();
     }).catch(function (e) {
+      if (e && e.code === "permission-denied") {
+        state.formError = "That Google account doesn't have admin access. Sign in with the business Google account.";
+        state.auth.signOut();
+        return;
+      }
       state.ownerScreen = "error";
       state.dbError = (e && (e.message || e.code)) ? ((e.code ? "[" + e.code + "] " : "") + (e.message || "")) : String(e);
       render();
@@ -2794,7 +2883,7 @@
     plan.people.forEach(function (p) {
       chain = chain.then(function () {
         var codeP = p.isNew
-          ? (p.code
+          ? (/^[A-Z0-9]{10,16}$/.test(p.code || "")
               ? state.db.collection("staff").doc(p.code).get().then(function (snap) { return snap.exists ? findFreeCode(0) : p.code; })
               : findFreeCode(0)).then(function (code) {
                 p.code = code;
@@ -2912,7 +3001,7 @@
     var code = raw.replace(/[^A-Z0-9]/g, "");
     if (!name) return;
     if (raw && code !== raw) { setAdminMsg("Codes can only use letters and numbers (no spaces or symbols).", true); render(); return; }
-    if (code && (code.length < 4 || code.length > 16)) { setAdminMsg("Codes need to be 4–16 letters or numbers.", true); render(); return; }
+    if (code && (code.length < MIN_CODE || code.length > 16)) { setAdminMsg("Codes need to be 10–16 letters and numbers, so nobody can guess them. Leave the box blank for a random one.", true); render(); return; }
     var same = state.staffDocs.filter(function (s) { return normName(s.name) === normName(name); })[0];
     if (same) {
       setAdminMsg(same.name + " is already on the list with code " + same.code + ". Each person should have only one code. If this is a different person with the same name, add a surname or initial (e.g. “Sam L.”).", true);
@@ -2928,7 +3017,7 @@
           return;
         }
         return state.db.collection("staff").doc(c).set({ name: name, code: c, createdAt: Date.now() }).then(function () {
-          setAdminMsg("Added " + name + " with code " + c + ". Give them this code so they can sign in.", false);
+          setAdminMsg("Added " + name + " with code " + c + ". Press Copy link next to their name and send it to them.", false);
           render();
         });
       });
@@ -2979,8 +3068,11 @@
     renameP.then(function () {
       return state.db.collection("availability").doc(intoCode).set({ code: intoCode, name: finalName, entries: merged, updatedAt: Date.now() });
     }).then(function () {
+      return Promise.all(fromCodes.map(function (c) { return moveRosterCode(c, intoCode, finalName); })).then(syncStaffShifts);
+    }).then(function () {
       var dels = [];
       fromCodes.forEach(function (c) {
+        dels.push(state.db.collection("staffShifts").doc(c).delete());
         dels.push(state.db.collection("staff").doc(c).delete());
         dels.push(state.db.collection("availability").doc(c).delete());
       });
@@ -3014,9 +3106,9 @@
     var code = raw.replace(/[^A-Z0-9]/g, "");
     var person = state.staffDocs.filter(function (s) { return s.code === oldCode; })[0];
     if (!person) return;
-    if (!code) { setAdminMsg("Type the new code first.", true); render(); return; }
+    if (!raw) { findFreeCode(0).then(function (c) { changeStaffCode(oldCode, c); }).catch(function () { setAdminMsg("Couldn't change the code just now. Nothing was removed. Please try again.", true); render(); }); return; }
     if (code !== raw) { setAdminMsg("Codes can only use letters and numbers (no spaces or symbols).", true); render(); return; }
-    if (code.length < 4 || code.length > 16) { setAdminMsg("Codes need to be 4–16 letters or numbers.", true); render(); return; }
+    if (code.length < MIN_CODE || code.length > 16) { setAdminMsg("Codes need to be 10–16 letters and numbers, so nobody can guess them. Leave the box blank for a random one.", true); render(); return; }
     if (code === oldCode) { clearStaffActions(); render(); return; }
     var staffRef = state.db.collection("staff"), availRef = state.db.collection("availability");
     staffRef.doc(code).get().then(function (snap) {
@@ -3035,11 +3127,16 @@
           data.code = code; data.name = person.name; data.updatedAt = Date.now();
           return availRef.doc(code).set(data);
         }).then(function () {
-          return Promise.all([staffRef.doc(oldCode).delete(), availRef.doc(oldCode).delete()]);
+          return moveRosterCode(oldCode, code);
+        }).then(function () {
+          state.staffDocs = state.staffDocs.filter(function (s) { return s.code !== oldCode && s.code !== code; }).concat([keep]);
+          return syncStaffShifts();
+        }).then(function () {
+          return Promise.all([staffRef.doc(oldCode).delete(), availRef.doc(oldCode).delete(), state.db.collection("staffShifts").doc(oldCode).delete()]);
         }).then(function () {
           clearStaffActions();
           moveRuleCode(oldCode, code);
-          setAdminMsg("Changed " + person.name + "'s code from " + oldCode + " to " + code + ". Their entries moved with them. Tell them to use " + code + " from now on.", false);
+          setAdminMsg("Changed " + person.name + "'s code from " + oldCode + " to " + code + ". Their entries moved with them. Their old link has stopped working: press Copy link and send them the new one.", false);
           render();
         });
       });
@@ -3055,7 +3152,8 @@
     state.staffDocs.forEach(function (s) { if (s.code === code) person = s; });
     Promise.all([
       state.db.collection("staff").doc(code).delete(),
-      state.db.collection("availability").doc(code).delete()
+      state.db.collection("availability").doc(code).delete(),
+      state.db.collection("staffShifts").doc(code).delete()
     ]).then(function () {
       state.confirmRemove = null;
       setAdminMsg("Removed " + ((person && person.name) || code) + ". Their code no longer works.", false);
@@ -3270,13 +3368,51 @@
   }
 
   function rosterDoc(week) { return (state.rosters || {})[week] || null; }
-  function saveRoster(week, data, msg) {
+  // LOCKED VERSION: staff can't read the rosters (they hold everyone's codes).
+  // Publishing writes each person's own shifts to staffShifts/<their code>.
+  function syncStaffShifts() {
+    var from = toISODate(startOfWeek(new Date())), docs = {};
+    state.staffDocs.forEach(function (s) { docs[s.code] = {}; });
+    Object.keys(state.rosters || {}).forEach(function (w) {
+      var pub = state.rosters[w] && state.rosters[w].published;
+      if (!pub || w < from) return;
+      (pub.assignments || []).forEach(function (a) {
+        if (!docs[a.code]) return;
+        (docs[a.code][w] = docs[a.code][w] || []).push({ date: a.date, shift: a.shift, role: a.role || R_ANY, start: a.start, end: a.end });
+      });
+    });
+    return Promise.all(Object.keys(docs).map(function (c) {
+      return state.db.collection("staffShifts").doc(c).set({ weeks: docs[c], updatedAt: Date.now() });
+    }));
+  }
+  // Moves someone's shifts to their new code in this week's and later rosters.
+  function moveRosterCode(oldCode, newCode, newName) {
+    var from = toISODate(startOfWeek(new Date()));
+    var swap = function (list) { return (list || []).map(function (a) { if (a.code !== oldCode) return a; var b = JSON.parse(JSON.stringify(a)); b.code = newCode; if (newName) b.name = newName; return b; }); };
+    var jobs = [];
+    Object.keys(state.rosters || {}).forEach(function (w) {
+      var d = state.rosters[w];
+      if (w < from || JSON.stringify(d).indexOf('"' + oldCode + '"') < 0) return;
+      var n = JSON.parse(JSON.stringify(d));
+      n.assignments = swap(n.assignments);
+      if (n.published) {
+        n.published.assignments = swap(n.published.assignments);
+        n.published.order = (n.published.order || []).map(function (o) { return o.code === oldCode ? { code: newCode, name: newName || o.name } : o; });
+      }
+      state.rosters[w] = n;
+      jobs.push(state.db.collection("rosters").doc(w).set(n));
+    });
+    return Promise.all(jobs);
+  }
+  function saveRoster(week, data, msg, tellStaff) {
     data.weekStart = week;
     data.updatedAt = Date.now();
     state.rosters = state.rosters || {};
     state.rosters[week] = data;
     render();
     return state.db.collection("rosters").doc(week).set(data).then(function () {
+      if (tellStaff) return syncStaffShifts();
+    }).then(function () {
       if (msg) { state.rosterMsg = msg; state.rosterMsgError = false; render(); }
     }).catch(function (e) {
       state.rosterMsg = rosterErr(e); state.rosterMsgError = true; render();
@@ -3348,17 +3484,17 @@
         // Names in roster order, so staff see the team roster in the same order.
     var order = orderedStaff().map(function (s) { return { code: s.code, name: s.name }; });
     saveRoster(week, { assignments: list, createdAt: doc.createdAt, published: { assignments: list, order: order, publishedAt: Date.now() } },
-      "Published. Staff now see their own shifts when they open the staff link. Use WhatsApp, Picture, Print / PDF or Excel to share the full roster.");
+      "Published. Staff now see their own shifts when they open the staff link. Use WhatsApp, Picture, Print / PDF or Excel to share the full roster.", true);
   }
   function unpublishRoster(week) {
     var doc = rosterDoc(week); if (!doc) return;
-    saveRoster(week, { assignments: doc.assignments, createdAt: doc.createdAt, published: null }, "Unpublished. Staff no longer see this week's roster.");
+    saveRoster(week, { assignments: doc.assignments, createdAt: doc.createdAt, published: null }, "Unpublished. Staff no longer see this week's roster.", true);
   }
   function deleteRoster(week) {
     state.rosterConfirm = null;
     if (state.rosters) delete state.rosters[week];
     state.rosterEdit = null;
-    state.db.collection("rosters").doc(week).delete().then(function () {
+    state.db.collection("rosters").doc(week).delete().then(syncStaffShifts).then(function () {
       state.rosterMsg = "Roster deleted."; state.rosterMsgError = false; render();
     }).catch(function (e) { state.rosterMsg = rosterErr(e); state.rosterMsgError = true; render(); });
   }
@@ -3958,17 +4094,17 @@
   function subscribeMyRoster() {
     unsubMyRoster();
     if (!state.staffCode) return;
+    var code = state.staffCode;
     state.myRosters = {};
-    var mon = startOfWeek(new Date());
-    for (var i = 0; i < 4; i++) {
-      (function (week) {
-        myRosterUnsubs.push(state.db.collection("rosters").doc(week).onSnapshot(function (snap) {
-          var d = snap.exists ? snap.data() : null;
-          state.myRosters[week] = d && d.published ? { assignments: d.published.assignments || [], order: d.published.order || [] } : { assignments: [], order: [] };
-          if (state.tab === "staff" && state.staffScreen === "editor" && !typingInForm()) render();
-        }, function () {}));
-      })(toISODate(addDays(mon, i * 7)));
-    }
+    myRosterUnsubs.push(state.db.collection("staffShifts").doc(code).onSnapshot(function (snap) {
+      var weeks = (snap.exists && snap.data().weeks) || {}, out = {};
+      out[toISODate(startOfWeek(new Date()))] = { assignments: [], order: [] };
+      Object.keys(weeks).forEach(function (w) {
+        out[w] = { assignments: weeks[w].map(function (a) { return { code: code, date: a.date, shift: a.shift, role: a.role, start: a.start, end: a.end }; }), order: [] };
+      });
+      state.myRosters = out;
+      if (state.tab === "staff" && state.staffScreen === "editor" && !typingInForm()) render();
+    }, function () {}));
   }
   function unsubMyRoster() { myRosterUnsubs.forEach(function (u) { try { u(); } catch (e) {} }); myRosterUnsubs = []; }
 
@@ -4194,6 +4330,8 @@
       var firestore = firebase.firestore();
       state.db = makeFirebaseDbAdapter(firestore);
       state.dbReady = true;
+      state.auth = firebase.auth();
+      state.auth.onAuthStateChanged(onAuthChange);
       loadBusinessName();
       if (state.tab === "owner") ensureOwnerFlow(); else ensureStaffFlow();
     } catch (e) {
