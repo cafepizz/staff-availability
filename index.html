@@ -919,8 +919,8 @@
     });
   }
   // LOCKED VERSION: a code is the only thing that opens a person's record, so it
-  // is 10 random letters and numbers (no I, L, O, 0 or 1). Staff don't type it:
-  // they open their own personal link, which has the code in it.
+  // is 10 random letters and numbers (no I, L, O, 0 or 1). Everyone opens the
+  // same staff link and types their own code once. Their phone remembers it.
   var MIN_CODE = 10;
   function genCode() {
     var abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", out = "", b = new Uint8Array(1);
@@ -930,7 +930,8 @@
     }
     return out;
   }
-  function staffLink(code) { return location.href.split(/[?#]/)[0] + "#code=" + encodeURIComponent(code); }
+  // One link for all staff, plus this person's own code.
+  function staffMessage(code) { return "Staff availability: " + location.href.split(/[?#]/)[0] + "\nYour access code: " + code; }
   function codeFromUrl() {
     var m = /^#code=([A-Za-z0-9]{4,16})$/.exec(location.hash || "");
     return m ? m[1].toUpperCase() : "";
@@ -1012,7 +1013,7 @@
     return (
       '<div class="card">' +
         '<h2>Sign in</h2>' +
-        '<p class="muted">Open the personal link your manager sent you, or type the access code from it. Don\'t have one yet? Ask your manager.</p>' +
+        '<p class="muted">Type the access code your manager gave you. You only need to do this once on your own phone. Don\'t have a code yet? Ask your manager.</p>' +
         (state.formError ? '<div class="banner error" style="margin-top:10px;">' + escapeHtml(state.formError) + '</div>' : '') +
         '<form id="formCode" style="margin-top:14px;">' +
           '<div class="field"><label for="codeInput">Access code</label><input type="text" id="codeInput" placeholder="ABCDE23456" required maxlength="16" style="font-family:var(--mono);letter-spacing:0.15em;text-transform:uppercase;"></div>' +
@@ -1047,7 +1048,7 @@
     return (
       '<div class="card">' +
         '<div class="toprow">' +
-          '<div><h2>Hi, ' + escapeHtml(state.staffName || "") + '</h2><p class="muted">Your code is <strong style="font-family:var(--mono);letter-spacing:0.08em;">' + escapeHtml(state.staffCode) + '</strong>. Keep it and your personal link to yourself.</p></div>' +
+          '<div><h2>Hi, ' + escapeHtml(state.staffName || "") + '</h2><p class="muted">Your code is <strong style="font-family:var(--mono);letter-spacing:0.08em;">' + escapeHtml(state.staffCode) + '</strong>. Keep it to yourself.</p></div>' +
           '<button class="link-btn" id="btnSwitchStaff">Not you? Switch account</button>' +
         '</div>' +
       '</div>' +
@@ -1473,7 +1474,7 @@
         '<button class="btn btn-ghost btn-sm" data-merge-cancel="1">Cancel</button>';
     } else {
       right = '<span class="muted">' + count + ' ' + (count === 1 ? "entry" : "entries") + '</span>' +
-        '<button class="btn btn-primary btn-sm" data-copy-link="' + escapeHtml(s.code) + '">' + (state.copiedLink === s.code ? "Copied" : "Copy link") + '</button>' +
+        '<button class="btn btn-primary btn-sm" data-copy-link="' + escapeHtml(s.code) + '">' + (state.copiedLink === s.code ? "Copied" : "Copy link and code") + '</button>' +
         '<button class="btn btn-ghost btn-sm" data-code-change="' + escapeHtml(s.code) + '">Change code</button>' +
         (staff.length > 1 ? '<button class="btn btn-ghost btn-sm" data-merge-from="' + escapeHtml(s.code) + '">Merge…</button>' : '') +
         '<button class="btn btn-ghost btn-sm" data-remove="' + escapeHtml(s.code) + '">Remove</button>';
@@ -1574,7 +1575,7 @@
 
       '<div class="card">' +
         '<h2>Staff</h2>' +
-        '<p class="muted">Add each person here, then press Copy link and send them their own personal link. Anyone with that link can open that person\'s calendar, so send it to them privately.</p>' +
+        '<p class="muted">All staff use the same link, and each person has their own code. Add each person here, then press Copy link and code and send it to them privately. Anyone with the code can open that person\'s calendar.</p>' +
         (state.adminMsg ? '<div class="banner' + (state.adminMsgError ? ' error' : '') + '" style="margin-top:10px;">' + escapeHtml(state.adminMsg) + '</div>' : '') +
         '<form id="formAddStaff" style="margin-top:14px;">' +
           '<div class="row">' +
@@ -1725,7 +1726,7 @@
     });
     document.querySelectorAll("[data-copy-link]").forEach(function (b) {
       b.onclick = function () {
-        var c = b.getAttribute("data-copy-link"), text = staffLink(c);
+        var c = b.getAttribute("data-copy-link"), text = staffMessage(c);
         var done = function () { state.copiedLink = c; render(); setTimeout(function () { if (state.copiedLink === c) { state.copiedLink = null; if (!typingInForm()) render(); } }, 2500); };
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
         else { fallbackCopy(text); done(); }
@@ -2011,7 +2012,7 @@
   window.addEventListener("hashchange", function () {
     var next = isAdminUrl() ? "owner" : "staff";
     if (next === state.tab) {
-      // Someone opened a personal link while the staff page was already open.
+      // Someone opened a link with a code in it while the staff page was already open.
       var c = next === "staff" ? codeFromUrl() : "";
       if (c && c !== state.staffCode && state.dbReady) signInStaff(c);
       return;
@@ -2131,7 +2132,7 @@
   function signInStaff(code) {
     state.formError = "";
     if (state.staffCode && state.staffCode !== code) clearStaffScreen();
-    if (!/^[A-Z0-9]{10,16}$/.test(code)) { state.staffScreen = "enter-code"; state.formError = "That code wasn't found. Open the personal link your manager sent you, or check the code."; render(); return; }
+    if (!/^[A-Z0-9]{10,16}$/.test(code)) { state.staffScreen = "enter-code"; state.formError = "That code wasn't found. Check it and try again, or ask your manager."; render(); return; }
     state.db.collection("staff").doc(code).get().then(function (snap) {
       if (!snap.exists) { forgetStaff(); state.formError = "That code wasn't found. Check with your manager and try again."; render(); return; }
       var data = snap.data();
@@ -3017,7 +3018,7 @@
           return;
         }
         return state.db.collection("staff").doc(c).set({ name: name, code: c, createdAt: Date.now() }).then(function () {
-          setAdminMsg("Added " + name + " with code " + c + ". Press Copy link next to their name and send it to them.", false);
+          setAdminMsg("Added " + name + " with code " + c + ". Press Copy link and code next to their name and send it to them.", false);
           render();
         });
       });
@@ -3136,7 +3137,7 @@
         }).then(function () {
           clearStaffActions();
           moveRuleCode(oldCode, code);
-          setAdminMsg("Changed " + person.name + "'s code from " + oldCode + " to " + code + ". Their entries moved with them. Their old link has stopped working: press Copy link and send them the new one.", false);
+          setAdminMsg("Changed " + person.name + "'s code from " + oldCode + " to " + code + ". Their entries moved with them. Their old code has stopped working: press Copy link and code and send them the new one.", false);
           render();
         });
       });
